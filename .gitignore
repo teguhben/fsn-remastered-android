@@ -1,0 +1,16 @@
+# Build outputs
+*.apk
+*.idsig
+build/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Private / local files (never commit)
+private/
+local.properties
+*.log
+
+# OS files
+.DS_Store

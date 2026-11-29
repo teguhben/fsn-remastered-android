@@ -1,0 +1,12 @@
+<!-- v3.62: filled play triangle for the "Main sekarang" button,
+     converted from the approved preview's inline SVG (fill #fff,
+     viewBox 24). Intrinsic size 18dp to match the button's 18sp text. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="18dp"
+    android:height="18dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7 4.8v14.4c0 .9 1 1.5 1.8 1L20 13a1.2 1.2 0 0 0 0-2L8.8 3.9C8 3.4 7 4 7 4.8Z"/>
+</vector>

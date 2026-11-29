@@ -1,0 +1,17 @@
+<!-- v3.62: home icon for the Main tab, converted from the approved
+     preview's inline SVG (stroke 2, round cap/join, viewBox 24).
+     fillColor is transparent; the stroke is black so the Launcher can
+     tint it (white when active, muted when not). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4 11.5L12 4L20 11.5M6.5 10V19.5H17.5V10"/>
+</vector>

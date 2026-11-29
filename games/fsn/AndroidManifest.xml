@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FSN GENERIC BOOT TEST — adapted from games/p5r/AndroidManifest.xml, with the P5R-only parts REMOVED:
+     no ImportActivity (no shader translation: FSN has no GFD shader cache to translate, and the runtime's
+     NVN shader path only logs a miss when a translated .spv is absent — see runtime/src/nvn/nvn_shaders.cpp),
+     no saves UI, no prepared() gate on spirv/import.txt.
+     What this launcher DOES: pick the player's own NSP/XCI + prod.keys (both stay on the phone, never in the
+     APK), set NX_GAME_FD / NX_GAME_NAME / NX_KEYS like P5R's Launcher.openGameForRuntime(), and start the
+     NativeActivity (libfsn.so, android_main). The runtime then reads ExeFS + RomFS in place from the NSP
+     (runtime/src/game_image.cpp + android/wonder/importer/nximport.cpp, already linked into libfsn.so by
+     CMakeLists.txt) — no pre-extracted exefs/ folder and no shader step are needed for a first boot/log run.
+     v3.03 adds the ControlsEditor activity (the on-screen buttons' position editor, NX_TOUCH_LAYOUT).
+     v3.04: the Launcher and the SettingsActivity are portrait (the game and the ControlsEditor stay
+     landscape); the game runs in GameActivity (the NativeActivity subclass that owns the Back "Menu");
+     LogProvider serves nx.log for the one-tap log export.
+     v3.07: GameActivity runs in android:process=":game" — Back "Kembali ke Launcher" finishes it, the
+     runtime's _exit(0) kills only :game, and the Launcher (main process, same task) comes back. Env
+     vars and fds do NOT cross processes, so GameActivity re-establishes them in :game via
+     GameEnv.setupGameEnv() before the native library loads (the Launcher only validates now). There
+     is NO custom Application class (no android:name on <application>): nothing runs at app start in
+     either process, so there is no per-process init to gate; LogProvider.onCreate is trivial
+     (returns true) and safe in both processes. LogProvider serves files from Launcher.dataDir(), an
+     external-storage path that is the same in every process, so "Kirim log" keeps working.
+     Status: UNTESTED. program_id is confirmed (0x010023301E41C000); main_build_id is nullptr (any version)
+     in games/fsn/game.cpp, so the runtime will NOT reject a build ID — it will log whatever it finds.
+     Graphics path of FSN Switch is still UNCONFIRMED (NVN vs own Vulkan vs other): if FSN does not use NVN,
+     the missing spirv/ folder is irrelevant; if it does, expect shader-miss logs, not a boot crash for that
+     reason alone. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.fsnrecomp"
+    android:versionCode="368"
+    android:versionName="3.66">
+
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <application
+        android:label="Fate Stay Night REMASTERED"
+        android:icon="@mipmap/ic_launcher"
+        android:requestLegacyExternalStorage="true"
+        android:hasCode="true"
+        android:extractNativeLibs="true"
+        android:debuggable="false"
+        android:isGame="true"
+        android:appCategory="game"
+        android:largeHeap="true"
+        android:theme="@style/Fullscreen">
+        <!-- v3.04: portrait — the launcher is vertical; the game stays landscape. -->
+        <activity
+            android:name=".Launcher"
+            android:label="Fate Stay Night REMASTERED"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- v3.04: the settings screen (the OPTIONS list), portrait like the Launcher. -->
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+        <!-- v3.03: where the on-screen controls go (NX_TOUCH_LAYOUT), full screen like the game. -->
+        <activity
+            android:name=".ControlsEditor"
+            android:exported="false"
+            android:theme="@style/Fullscreen"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+        <!-- v3.04: GameActivity, not the stock NativeActivity — it owns the Back "Menu" (Lanjut /
+             Kembali ke Launcher). The game stays landscape; the meta-data still loads libfsn.so.
+             v3.07: android:process=":game" — the game is its own process, so finishing it (Back menu)
+             kills only :game (runtime _exit(0)) and the Launcher in the main process comes back. -->
+        <activity
+            android:name=".GameActivity"
+            android:exported="true"
+            android:process=":game"
+            android:screenOrientation="sensorLandscape"
+            android:resizeableActivity="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
+            <meta-data android:name="android.app.lib_name" android:value="fsn" />
+        </activity>
+        <!-- v3.04: serves nx.log / nx.log.prev for the one-tap "Kirim log" share (nothing else). -->
+        <provider
+            android:name=".LogProvider"
+            android:authorities="io.github.fsnrecomp.public.logprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>
