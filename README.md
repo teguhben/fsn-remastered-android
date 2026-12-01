@@ -102,6 +102,9 @@ Open an issue with your phone's model, SoC/GPU, Android version and RAM, what yo
 log (Data tab → Send log, or `adb logcat`). Never attach game files, keys, or screenshots of copyrighted content
 beyond what the report needs.
 
+This is a hobby project maintained in spare time. Issues are welcome, but there is no promise every issue can
+be fixed — especially on devices the author doesn't own and can't test on.
+
 ## Credits and license
 
 - This port: Teguh Benny Harmando ([teguhben](https://github.com/teguhben)) — the Fate/stay night REMASTERED game
