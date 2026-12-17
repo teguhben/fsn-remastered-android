@@ -27,7 +27,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -71,6 +73,8 @@ android_app* g_app = nullptr;
 std::string g_root;
 std::atomic<ANativeWindow*> g_window{nullptr};
 std::mutex g_window_lock;  // pairs window publication/clear with load+acquire in create_window
+std::condition_variable g_window_cv;  // v3.67: wakes the parked game thread on INIT_WINDOW / GAINED_FOCUS
+std::mutex g_window_cv_mu;  // v3.67: the CV's own mutex (never held across a swap)
 std::atomic<uint64_t> g_window_gen{0};  // bumped for every new window
 std::atomic<bool> g_visible{false};
 // v3.63 item 3 (Bug 3): cached screen size (landscape w/h). screen_size()
@@ -343,7 +347,27 @@ uint64_t window_generation() { return g_window_gen; }
 // TERM_WINDOW after return; this patch does not convert those consumers to acquired references.
 ANativeWindow* android_window() { return g_window.load(std::memory_order_acquire); }  // platform_android.h
 
+// v3.67: acquired reference, safe to use across a TERM_WINDOW — the window
+// stays alive until release_window() drops the ref. Non-blocking: null when
+// there is no window. Same lock discipline as create_window() above.
+ANativeWindow* acquire_window() {
+    std::lock_guard lk(g_window_lock);
+    ANativeWindow* w = g_window.load(std::memory_order_acquire);
+    if (w) ANativeWindow_acquire(w);
+    return w;
+}
+
 bool window_minimized() { return !g_visible || !g_window; }
+
+// v3.67: sleep (0% CPU) until the window is active again, or the timeout
+// elapses. The waiter re-checks window_minimized() on every wake, so a
+// TERM_WINDOW between notify and acquire is observed, not assumed away.
+bool wait_for_active_window(uint64_t timeout_ms) {
+    std::unique_lock lk(g_window_cv_mu);
+    g_window_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms),
+                         [] { return !window_minimized(); });
+    return !window_minimized();
+}
 
 void screen_size(uint32_t& w, uint32_t& h) {
     // v3.63 item 3: atomic cache only — NEVER create_window() (blocks
@@ -605,11 +629,16 @@ void on_cmd(android_app* app, int32_t cmd) {
                 ANativeWindow* old = g_window.exchange(nullptr, std::memory_order_acq_rel);
                 if (old) ANativeWindow_release(old);
                 if (app->window) ANativeWindow_acquire(app->window);
+                // v3.67 (Bug 6): publish the generation, the visibility flag
+                // and the screen-size cache BEFORE the window pointer itself,
+                // all under g_window_lock, so no other thread can observe a
+                // new window with a stale generation / visibility.
+                g_window_gen++;
+                g_visible.store(app->window != nullptr, std::memory_order_release);
+                cache_screen_size(app->window);  // v3.63 item 3: screen-size cache
                 g_window.store(app->window, std::memory_order_release);
             }
-            g_window_gen++;
-            g_visible = true;
-            cache_screen_size(app->window);  // v3.63 item 3: screen-size cache
+            g_window_cv.notify_all();  // v3.67: wake the parked game thread
             request_frame_rate(app->window);
             request_immersive();
             break;
@@ -618,16 +647,19 @@ void on_cmd(android_app* app, int32_t cmd) {
             cache_screen_size(app->window);
             break;
         case APP_CMD_TERM_WINDOW: {  // the window goes away once this returns
+            // v3.67 (Bug 6): visibility goes false FIRST, then the window
+            // is swapped out under the lock.
+            g_visible.store(false, std::memory_order_release);
             {
                 std::lock_guard lk(g_window_lock);
                 ANativeWindow* old = g_window.exchange(nullptr, std::memory_order_acq_rel);
                 if (old) ANativeWindow_release(old);
             }
-            g_visible = false;
             break;
         }
         case APP_CMD_GAINED_FOCUS:
             g_visible = g_window != nullptr;
+            g_window_cv.notify_all();  // v3.67: wake the parked game thread
             request_immersive();  // bars shown by a swipe hide again
             break;
         case APP_CMD_LOST_FOCUS:

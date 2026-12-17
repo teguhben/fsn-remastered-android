@@ -65,7 +65,7 @@ game controllers.
 Known limits: the base game is what was tested; update support exists in the app but was not tested by the author;
 performance on other devices is untested.
 
-**Version:** 3.66 is the first public release; earlier versions were private development builds.
+**Version:** 3.67 is the current public release. 3.66 was the first; earlier versions were private development builds.
 
 ## How it works
 

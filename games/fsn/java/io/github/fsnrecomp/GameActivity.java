@@ -1,14 +1,22 @@
 package io.github.fsnrecomp;
 
 import android.app.AlertDialog;
+import android.app.KeyguardManager;
 import android.app.NativeActivity;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.pm.ActivityInfo;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+
+import java.io.File;
 
 /**
  * The game's activity: the stock NativeActivity (libfsn.so, android_main) plus the Back "Menu".
@@ -46,6 +54,98 @@ public class GameActivity extends NativeActivity {
     private OnBackInvokedCallback backCallback;
     private boolean envOk = true;
 
+    // v3.67: honest play-time recording. The old Launcher wall-clock counter
+    // counted background / screen-off time as play time (122 h). This recorder
+    // counts ONLY time the game is actually on screen: resumed + window focus
+    // + screen interactive + keyguard unlocked. Seconds are banked into a
+    // small atomic file in getFilesDir() (:game never writes
+    // SharedPreferences("game") — cross-process prefs are not in sync).
+    private boolean isResumed = false;
+    private boolean hasFocus = false;
+    private long activeStartElapsedMs = 0;
+    private final Handler playtimeHandler = new Handler(Looper.getMainLooper());
+    private static final long PLAYTIME_CHECKPOINT_MS = 30_000;
+    private final Runnable playtimeCheckpoint = new Runnable() {
+        @Override public void run() {
+            flushActiveDelta();
+            if (isActiveNow()) playtimeHandler.postDelayed(this, PLAYTIME_CHECKPOINT_MS);
+        }
+    };
+
+    private boolean isActiveNow() {
+        if (!isResumed || !hasFocus) return false;
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm != null && !pm.isInteractive()) return false;
+        KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+        if (km != null && km.isKeyguardLocked()) return false;
+        return true;
+    }
+
+    private void updateActiveTimer() {
+        if (isActiveNow()) {
+            if (activeStartElapsedMs == 0) {
+                activeStartElapsedMs = SystemClock.elapsedRealtime();
+                playtimeHandler.removeCallbacks(playtimeCheckpoint);
+                playtimeHandler.postDelayed(playtimeCheckpoint, PLAYTIME_CHECKPOINT_MS);
+            }
+        } else {
+            playtimeHandler.removeCallbacks(playtimeCheckpoint);
+            if (activeStartElapsedMs != 0) {
+                flushActiveDelta();
+                activeStartElapsedMs = 0;
+            }
+        }
+    }
+
+    // Banks the whole seconds since activeStartElapsedMs into
+    // playtime_measured_sec.txt (atomic: .tmp + renameTo). The clock advances
+    // by exactly the banked seconds, so a sub-second remainder is kept for
+    // the next flush instead of being lost at every checkpoint.
+    private void flushActiveDelta() {
+        if (activeStartElapsedMs == 0) return;
+        long now = SystemClock.elapsedRealtime();
+        long deltaSec = (now - activeStartElapsedMs) / 1000;
+        if (deltaSec <= 0) return;
+        activeStartElapsedMs += deltaSec * 1000;
+        try {
+            File dir = getFilesDir();
+            File f = new File(dir, "playtime_measured_sec.txt");
+            long total = 0;
+            if (f.exists()) {
+                try {
+                    String s = new String(java.nio.file.Files.readAllBytes(f.toPath())).trim();
+                    if (!s.isEmpty()) total = Long.parseLong(s);
+                } catch (Exception ignored) { total = 0; }
+            }
+            total += deltaSec;
+            File tmp = new File(dir, "playtime_measured_sec.txt.tmp");
+            java.nio.file.Files.write(tmp.toPath(),
+                    Long.toString(total).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            tmp.renameTo(f);
+        } catch (Exception ignored) { /* play-time only: never break the game */ }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        isResumed = true;
+        updateActiveTimer();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        isResumed = false;
+        updateActiveTimer();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        this.hasFocus = hasFocus;
+        updateActiveTimer();
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         // Landscape, before super.onCreate loads the native library (the manifest says the same).
@@ -63,6 +163,10 @@ public class GameActivity extends NativeActivity {
             finish();
             return;
         }
+        // v3.66: start the GameHold foreground service now that the game will actually
+        // run — it keeps the :game process at foreground priority while the player
+        // multitasks. Started here (foreground), stopped in onDestroy().
+        GameHold.start(this, "Fate/stay night");
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback = new OnBackInvokedCallback() {
                 @Override
@@ -77,6 +181,12 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        // v3.67: bank the last active seconds before the service stops.
+        isResumed = false;
+        updateActiveTimer();
+        playtimeHandler.removeCallbacks(playtimeCheckpoint);
+        // v3.66: stop the GameHold foreground service (removes its notification).
+        GameHold.stop(this);
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
             backCallback = null;

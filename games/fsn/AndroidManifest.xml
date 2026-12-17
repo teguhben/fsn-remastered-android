@@ -27,11 +27,13 @@
      reason alone. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.fsnrecomp"
-    android:versionCode="368"
-    android:versionName="3.66">
+    android:versionCode="370"
+    android:versionName="3.67">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
@@ -89,6 +91,14 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
             <meta-data android:name="android.app.lib_name" android:value="fsn" />
         </activity>
+        <!-- v3.66: GameHold — foreground service in android:process=":game" that keeps
+             the game process at foreground priority while the player multitasks (see
+             GameHold.java). Exported false: only this app starts it. -->
+        <service
+            android:name=".GameHold"
+            android:exported="false"
+            android:process=":game"
+            android:foregroundServiceType="mediaPlayback" />
         <!-- v3.04: serves nx.log / nx.log.prev for the one-tap "Kirim log" share (nothing else). -->
         <provider
             android:name=".LogProvider"

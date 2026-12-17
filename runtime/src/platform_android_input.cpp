@@ -55,12 +55,13 @@ namespace nx::plat {
 // the stick lives in its rest circle (v3.05 drag-only: a tap there is native
 // touch, a drag past 20px is the stick; FSN: the four face buttons A/B/X/Y
 // in the top-right corner, the stick rest bottom-left). Games without a
-// layout keep the fallback: left half = virtual stick, right half = four
-// button zones. In native touch mode (NX_TOUCH_NATIVE=1, v3.01) a tap not
-// on a drawn button is game-area touch on the WHOLE screen — touch and the
-// drawn buttons work at the same time, like the emulator. Outside native
-// mode a non-button tap still produces a pad button via the fallback zones,
-// so tap-to-advance keeps working.
+// layout keep the fallback: left half = virtual stick. Native touch is
+// ALWAYS on (v3.68: the real game on Switch has no touch toggle — touch
+// is always available, and the game reads GetTouchScreenState every
+// frame). A tap not on a drawn button is game-area touch on the WHOLE
+// screen — touch and the drawn buttons work at the same time, like the
+// emulator. A tap that misses every button produces NO pad button: the
+// old fallback zones (which turned a mid-screen tap into X/Y) are gone.
 
 namespace {
 std::mutex g_in;
@@ -170,14 +171,6 @@ uint64_t key_to_button(int32_t k) {
     }
 }
 
-uint64_t touch_button(float x, float y) {
-    float nx_ = x / g_w, ny = y / g_h;
-    if (ny < 0.2f) return nx_ < 0.6f ? (nx_ < 0.45f ? kL : kPlus) : (nx_ > 0.85f ? kR : kZR);
-    bool up = ny < 0.6f, right = nx_ > 0.8f;
-    if (up) return right ? kX : kY;
-    return right ? kA : kB;
-}
-
 }  // namespace
 
 static void flush_native_touch_log();
@@ -281,19 +274,18 @@ int32_t on_input(android_app*, AInputEvent* e) {
             // v3.05 DRAG-ONLY STICK: a touch starting inside the stick rest
             // circle is PENDING — it becomes the stick only if it drags
             // past kStickDragPx (MOVE branch). v3.55 item 2: a tap there is
-            // NOTHING in either mode (game_area=false) — it never becomes a
-            // screen tap, so pressing the stick circle can't tap the dialogue
-            // or menu underneath it. Outside the circle the old split stays:
-            // in native mode a tap not on a drawn button is game-area touch
-            // on the WHOLE screen (v3.02 item 12); outside native mode the
-            // left half is the stick and a non-button tap still produces a
-            // pad button via the fallback zones, so tap-to-advance keeps
-            // working exactly as in v3.01.
+            // NOTHING (game_area=false) — it never becomes a screen tap, so
+            // pressing the stick circle can't tap the dialogue or menu
+            // underneath it. Outside the circle: a tap not on a drawn
+            // button is game-area touch on the WHOLE screen (v3.02 item
+            // 12). v3.68: the fallback zones are gone — a tap that misses
+            // every button produces NO pad button (the old zone mapping
+            // turned a mid-screen tap into X/Y).
             float sx, sy, sr;
             touch_stick_rest(sx, sy, sr);
             // v3.50: NX_TOUCH_HIDDEN=STICK hides the stick completely (draw + input):
-            // a touch in the rest circle / left half then falls through to native touch
-            // / the fallback zones, exactly as if there were no stick.
+            // a touch in the rest circle / left half then falls through to native touch,
+            // exactly as if there were no stick.
             bool in_stick = touch_enabled() && !b && !touch_hidden("STICK") && std::hypot(x - sx * g_w, y - sy * g_h) <= sr * g_h;
             bool left = !b && !in_stick && !native && !touch_hidden("STICK") && touch_stick_side(x / g_w);
             Stick stick = b ? kNoStick : left ? kLeftStick : (!in_stick && !native && touch_right_stick()) ? kRightStick : kNoStick;
@@ -304,7 +296,7 @@ int32_t on_input(android_app*, AInputEvent* e) {
             else if (in_stick) { game_area = false; btn = 0; route = "stick?"; }  // v3.55 item 2: never a screen tap
             else if (native) { game_area = true; btn = 0; route = "native"; }
             else if (stick != kNoStick) { game_area = false; btn = 0; route = "stick"; }
-            else { game_area = false; btn = touch_button(x, y); route = "zone"; }
+            else { game_area = false; btn = 0; route = "zone"; }  // v3.68: a missed tap makes NO pad button
             // v3.01 TOUCH: track game-area taps too (button=0, stick=kNoStick) so
             // the native-touch snapshot can see them; read_pad ignores them
             // (no pad effect) and the overlay never draws them.
@@ -322,13 +314,12 @@ int32_t on_input(android_app*, AInputEvent* e) {
             }
         } else {
             bool left = x < g_w * 0.5f;
-            // v3.02 item 12: in native mode the whole screen is game area
-            // (touch); outside native mode the old split stays (left half =
-            // stick, right half = fallback button zones, so tap-to-advance
-            // keeps working exactly as in v3.01).
+            // v3.02 item 12 / v3.68: native touch is always on, so the
+            // whole screen is game area (touch); a tap produces no pad
+            // button (the old right-half fallback zones are gone).
             const bool native = native_touch_mode();
             Stick stick = (!native && left) ? kLeftStick : kNoStick;
-            uint64_t btn = native ? 0 : (left ? 0 : touch_button(x, y));
+            uint64_t btn = 0;  // v3.68: zones gone — a missed tap never makes a pad button
             // v3.01 TOUCH: no drawn layout for FSN, so the right half is the
             // game area (touch only in native mode); the left half is the stick.
             g_touches.push_back({AMotionEvent_getPointerId(e, index), x, y, x, y, stick,
@@ -392,31 +383,25 @@ bool headless() {  // NX_HEADLESS (platform.h)
 }
 
 // v3.01 TOUCH probe (DeepSeek round 24, GOOD): native touchscreen mode.
-// NX_TOUCH_NATIVE=1 (config.txt NX_* lines become environment variables, like
-// NX_DISPLAY_MODE): GetTouchScreenState is filled from real taps and pad
-// synthesis from game-area touches is suppressed. Unset/0: old behavior.
+// v3.68: native touch is ALWAYS on — the real game on Switch has no
+// touch toggle, and the Settings toggle + NX_TOUCH_NATIVE env var are
+// gone. GetTouchScreenState is filled from real taps and pad synthesis
+// from game-area touches is suppressed.
 bool native_touch_mode() {
-    static const bool on = [] {
-        const char* e = std::getenv("NX_TOUCH_NATIVE");
-        bool on = e && e[0] == '1';
-        return on;
-    }();
     // v3.64 item 7: arm the one-time log only on the FIRST call — this
     // runs on every touch poll, and arming it every time made
     // flush_native_touch_log() print "TOUCH native mode ON" on every
     // poll (12,534 identical lines in nx_2_8rn7.log). Touch behavior
     // is unchanged; only the log frequency changes.
-    if (on) {
-        static std::atomic<bool> s_v364_touch_log_armed{false};
-        if (!s_v364_touch_log_armed.exchange(true, std::memory_order_relaxed))
-            g_native_touch_log_pending.store(true, std::memory_order_relaxed);
-    }
-    return on;
+    static std::atomic<bool> s_v364_touch_log_armed{false};
+    if (!s_v364_touch_log_armed.exchange(true, std::memory_order_relaxed))
+        g_native_touch_log_pending.store(true, std::memory_order_relaxed);
+    return true;
 }
 
 static void flush_native_touch_log() {
     if (g_native_touch_log_pending.exchange(false, std::memory_order_relaxed))
-        log("fsn: v3.01 TOUCH native mode ON (NX_TOUCH_NATIVE=1)");
+        log("fsn: v3.67 TOUCH native mode always ON");
 }
 
 // Snapshot of the touches currently down (screen pixels, pointer id, game-area

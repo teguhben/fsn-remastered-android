@@ -47,8 +47,9 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    // The settings (v3.49: nine rows in three groups — Tampilan, Kontrol, Performa;
-    // v3.55 item 1: ten rows — "Sentuhan native" joins Kontrol).
+    // The settings (v3.49: nine rows in three groups — Display, Controls, Performance;
+    // v3.68: eight rows — "Native touch" is gone, native touch is always on, and
+    // the public build has no Log row).
     // The order is the order they show in. The left-handed-mode option was removed
     // in v3.49 (the native default is right-handed; see touch_layout.cpp).
     static final Option[] OPTIONS = {
@@ -59,12 +60,6 @@ public class SettingsActivity extends Activity {
                     new String[]{"1", "0"}, new String[]{"720p", "1080p"}, "1"),
             new Option("touch_show", "NX_TOUCH_SHOW",
                     new String[]{"1", "0"}, new String[]{"On", "Off"}, "1"),
-            // v3.55 item 1: native-touch toggle (was a v3.01 config.txt-only probe,
-            // NX_TOUCH_NATIVE). Default Mati = the old behaviour when the env var
-            // is unset; trap T2 is handled by the Launcher, which seeds this pref
-            // from config.txt on first run (see Launcher.seedTouchNativeFromConfig).
-            new Option("touch_native", "NX_TOUCH_NATIVE",
-                    new String[]{"1", "0"}, new String[]{"On", "Off"}, "0"),
             new Option("touch_size", "NX_TOUCH_SIZE",
                     new String[]{"75", "100", "125"}, new String[]{"Small", "Normal", "Large"}, "100"),
             new Option("touch_opacity", "NX_TOUCH_OPACITY",
@@ -82,7 +77,6 @@ public class SettingsActivity extends Activity {
             "Display:",
             "Resolution:",
             "On-screen buttons:",
-            "Native touch:",
             "Button size:",
             "Button opacity:",
             "Physical gamepad buttons:",
@@ -95,7 +89,6 @@ public class SettingsActivity extends Activity {
             "Display",
             null,
             "Controls",
-            null,
             null,
             null,
             null,

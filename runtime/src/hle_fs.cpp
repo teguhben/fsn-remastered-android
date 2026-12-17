@@ -51,6 +51,10 @@ namespace nx {
 // namespace closes, near the NX_HLE registrations.
 extern uint64_t g_v157_openfile_count;
 
+// v3.67-diag HEARTBEAT: defined in loader.cpp; last HLE call / last fs read.
+extern char g_hb_last_hle[128];
+extern char g_hb_last_fs[160];
+
 // v3.05: save-folder census (defined below, nx scope, next to
 // v295_boot_selftest); called from EnsureSaveData above its definition.
 void log_save_census(const char* tag);
@@ -2198,6 +2202,14 @@ uint64_t read_at(const File& file, int64_t off, uint64_t buf, uint64_t size) {
     uint64_t t0 = plat::monotonic_ns();
     uint64_t n = file.entry ? (file.img ? file.img : game_image())->read(*file.entry, uint64_t(off), reinterpret_cast<void*>(buf), size)
                             : plat::read_at(file.f, off, reinterpret_cast<void*>(buf), size);
+    // v3.67-diag HEARTBEAT: remember the last fs read (path tail only,
+    // last 120 chars; bounded, no alloc, no lock, no logging).
+    {
+        const std::string& p = file.path;
+        const size_t keep = p.size() < 120 ? p.size() : 120;
+        std::memcpy(g_hb_last_fs, p.data() + (p.size() - keep), keep);
+        g_hb_last_fs[keep] = '\0';
+    }
     // v2.51 probe: in the v2.50 run, after PackFile C1 #4 for
     // patch00m.bin never returned, the game re-read the whole
     // patch00m.bin (40,403,556 B at 0) hundreds of times to end of

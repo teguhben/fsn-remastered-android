@@ -38,6 +38,12 @@ namespace nx {
 // Incremented once per successful real swap in egl_swap_buffers_v223.
 uint64_t g_v236_frame = 0;
 
+// v3.67-diag HEARTBEAT: defined in loader.cpp; last HLE call / last fs read.
+extern char g_hb_last_hle[128];
+extern char g_hb_last_fs[160];
+// v3.67-diag: force the buffered log to disk (defined in loader.cpp).
+void log_flush();
+
 // NX_DISPLAY_HZ=<hz> (30..360; study fps-unlock-1710): the host vsync event and the present unit run at <hz> instead of
 // 60. Experimental: Wonder's logic steps one 1/60 s unit per present interval, so above 60 the game runs fast.
 uint64_t display_period_ns() {
@@ -1827,6 +1833,11 @@ EGLSurface g_e_surface = EGL_NO_SURFACE;
 EGLContext g_e_context = EGL_NO_CONTEXT;
 ANativeWindow* g_e_window = nullptr;
 bool g_e_ready = false;
+// v3.67: the window generation g_e_surface was built on. The swap path
+// compares the live generation against this (not the window pointer, which
+// the OS may reuse) and refreshes only on a real change. Updated ONLY on a
+// successful surface (re)creation, so a failed refresh retries next frame.
+static uint64_t s_e_window_gen = 0;
 
 void egl_write_i32(uint64_t p, int32_t v) { if (gl23_ptr_ok(p)) st<int32_t>(p, v); }
 
@@ -1869,7 +1880,7 @@ void egl_create_window_surface(CPU& c) {
     EGLSurface s = ::eglCreateWindowSurface(reinterpret_cast<EGLDisplay>(c.x[0]),
                                             reinterpret_cast<EGLConfig>(c.x[1]), w,
                                             reinterpret_cast<const EGLint*>(c.x[3]));
-    if (s != EGL_NO_SURFACE) { g_e_surface = s; g_e_window = w; }
+    if (s != EGL_NO_SURFACE) { g_e_surface = s; g_e_window = w; s_e_window_gen = nx::plat::window_generation(); }
     log("fsn: v2.24 EGL-CREATE-WINDOW-SURFACE window=%p -> %p", (void*)w, (void*)s);
     c.x[0] = (uint64_t)s;
 }
@@ -1969,27 +1980,38 @@ void egl_destroy_context(CPU& c) {
 
 // Window recreation (background -> foreground destroys the ANativeWindow): rebuild the
 // surface on the new window and rebind the stored context. False = stay on blank post.
-bool egl_refresh_surface() {
-    ANativeWindow* w = nx::plat::android_window();
+// v3.67: takes the caller-acquired window + its generation (no more borrowed
+// android_window() snapshot, no pointer comparison). A transient failure must
+// NOT clear g_e_ready permanently — the generation stays stale, so the next
+// swap retries the refresh. A surface whose eglMakeCurrent fails is destroyed
+// here (it used to leak).
+bool egl_refresh_surface(ANativeWindow* w, uint64_t gen) {
     if (!w || g_e_context == EGL_NO_CONTEXT || !g_e_config || g_e_display == EGL_NO_DISPLAY) return false;
     if (g_e_surface != EGL_NO_SURFACE) ::eglDestroySurface(g_e_display, g_e_surface);
     EGLSurface s = ::eglCreateWindowSurface(g_e_display, g_e_config, w, nullptr);
-    if (s == EGL_NO_SURFACE) { g_e_surface = EGL_NO_SURFACE; g_e_ready = false; return false; }
-    if (!::eglMakeCurrent(g_e_display, s, s, g_e_context)) { g_e_surface = EGL_NO_SURFACE; g_e_ready = false; return false; }
+    if (s == EGL_NO_SURFACE) { g_e_surface = EGL_NO_SURFACE; return false; }
+    if (!::eglMakeCurrent(g_e_display, s, s, g_e_context)) { ::eglDestroySurface(g_e_display, s); g_e_surface = EGL_NO_SURFACE; return false; }
     g_e_surface = s;
     g_e_window = w;
+    s_e_window_gen = gen;
     g_e_ready = true;
-    log("fsn: v2.24 EGL-SURFACE-REFRESHED window=%p surface=%p", (void*)w, (void*)s);
+    log("fsn: v2.24 EGL-SURFACE-REFRESHED window=%p surface=%p gen=%llu", (void*)w, (void*)s, (unsigned long long)gen);
     return true;
 }
 
 // The v2.21 blank post, kept as the pre-draw fallback (and the EGL-failure fallback):
 // one black buffer per swap so the system counts the window drawn and input keeps flowing.
+// v3.67 (Bug 10 mitigation): once an EGL surface exists on this window, the
+// BufferQueue already has an EGL producer attached — do NOT lock the window
+// through the CPU path (ANativeWindow_lock), which can fail the connect with
+// EGL_BAD_NATIVE_WINDOW. Report nothing posted instead; the EGL path retries
+// the refresh on the next swap. The CPU lock is only for the pre-EGL phase
+// (no surface yet), using an acquired window reference (no TOCTOU).
 int gl23_blank_post() {
+    if (g_e_surface != EGL_NO_SURFACE) return 0;
     int posted = 0;
-    ANativeWindow* w = nx::plat::android_window();
+    ANativeWindow* w = nx::plat::acquire_window();
     if (w) {
-        ANativeWindow_acquire(w);
         ANativeWindow_Buffer buf;
         if (ANativeWindow_lock(w, &buf, nullptr) == 0) {
             int bpp = (buf.format == WINDOW_FORMAT_RGB_565) ? 2 : 4;
@@ -1999,7 +2021,7 @@ int gl23_blank_post() {
             ANativeWindow_unlockAndPost(w);
             posted = 1;
         }
-        ANativeWindow_release(w);
+        nx::plat::release_window(w);
     }
     return posted;
 }
@@ -2104,8 +2126,8 @@ static GLuint v303_compile(GLenum type, const char* src) {
         if (getlog) {
             char buf[256] = {0};
             getlog(sh, 256, nullptr, reinterpret_cast<GLuint*>(buf));
-            log("fsn: v3.66 OVERLAY shader compile failed: [%s]", buf);
-        } else log("fsn: v3.66 OVERLAY shader compile failed (no log fn)");
+            log("fsn: v3.67 OVERLAY shader compile failed: [%s]", buf);
+        } else log("fsn: v3.67 OVERLAY shader compile failed (no log fn)");
         return 0;
     }
     return sh;
@@ -2133,7 +2155,7 @@ static bool v354_upload_png_tex(GLuint tex, const ::OverlayPng& png) {
     if (!bindtex || !teximg || !texpar) return false;
     ::PngRgba img{};
     if (!::png_mini_decode_rgba(png.bytes, png.len, &img) || !img.rgba || img.w != 256 || img.h != 256) {
-        log("fsn: v3.66 OVERLAY png %s DECODE FAILED", png.name);
+        log("fsn: v3.67 OVERLAY png %s DECODE FAILED", png.name);
         ::png_mini_free(&img);
         return false;
     }
@@ -2150,9 +2172,9 @@ static bool v354_upload_png_tex(GLuint tex, const ::OverlayPng& png) {
         }
     }
     uint32_t h = ::png_fnv1a(img.rgba, (size_t)img.w * img.h * 4);
-    log("fsn: v3.66 OVERLAY png %s 256x256 hash=0x%08x expect=0x%08x", png.name, h, png.rgba_fnv1a);
+    log("fsn: v3.67 OVERLAY png %s 256x256 hash=0x%08x expect=0x%08x", png.name, h, png.rgba_fnv1a);
     if (h != png.rgba_fnv1a) {
-        log("fsn: v3.66 OVERLAY png %s HASH MISMATCH (loaded pixels != PNG pixels)", png.name);
+        log("fsn: v3.67 OVERLAY png %s HASH MISMATCH (loaded pixels != PNG pixels)", png.name);
         ::png_mini_free(&img);
         return false;
     }
@@ -2181,7 +2203,7 @@ static bool v303_init_inner(int pw, int ph) {
     auto gentex = gl23_fn<PF_v_i_pu>("glGenTextures");
     if (!createprog || !attach || !link || !getpiv || !useprog || !getunif || !getattr ||
         !setunif || !genbuf || !bindbuf || !bufdata || !gentex) {
-        log("fsn: v3.66 OVERLAY NOHOST (init fns)");
+        log("fsn: v3.67 OVERLAY NOHOST (init fns)");
         return false;
     }
     GLuint vs = v303_compile((GLenum)0x8B31,
@@ -2202,13 +2224,13 @@ static bool v303_init_inner(int pw, int ph) {
     link(prog);
     GLint ok = 0;
     getpiv(prog, (GLenum)0x8B82, &ok);
-    if (!ok) { log("fsn: v3.66 OVERLAY program link failed"); return false; }
+    if (!ok) { log("fsn: v3.67 OVERLAY program link failed"); return false; }
     GLint locPos = getattr(prog, "aPos");
     GLint locUV = getattr(prog, "aUV");
     GLint locTex = getunif(prog, "uTex");
     GLint locAlpha = getunif(prog, "uAlpha");
     if (locPos < 0 || locUV < 0 || locTex < 0 || locAlpha < 0) {
-        log("fsn: v3.66 OVERLAY bad locations pos=%d uv=%d tex=%d alpha=%d", (int)locPos, (int)locUV, (int)locTex, (int)locAlpha);
+        log("fsn: v3.67 OVERLAY bad locations pos=%d uv=%d tex=%d alpha=%d", (int)locPos, (int)locUV, (int)locTex, (int)locAlpha);
         return false;
     }
     useprog(prog);
@@ -2279,7 +2301,7 @@ static bool v303_init_inner(int pw, int ph) {
         !v354_upload_png_tex(texL3, ::kOverlayPngBtnL3) ||
         !v354_upload_png_tex(texR3, ::kOverlayPngBtnR3) ||
         !v354_upload_png_tex(texKnob, ::kOverlayPngBtnStickKnob)) {
-        log("fsn: v3.66 OVERLAY png upload failed, overlay disabled");
+        log("fsn: v3.67 OVERLAY png upload failed, overlay disabled");
         return false;
     }
     // v3.54: FPS digits are PNGs now (gen_overlay_png.py, btn_digit_0..9) —
@@ -2294,7 +2316,7 @@ static bool v303_init_inner(int pw, int ph) {
     };
     for (int d = 0; d < 10; d++) {
         if (!v354_upload_png_tex(texDigit[d], *kDigitPng[d])) {
-            log("fsn: v3.66 OVERLAY digit png upload failed, overlay disabled");
+            log("fsn: v3.67 OVERLAY digit png upload failed, overlay disabled");
             return false;
         }
     }
@@ -2325,7 +2347,7 @@ static bool v303_init_inner(int pw, int ph) {
     g_v303_locUV = locUV;
     g_v303_locTex = locTex;
     g_v303_locAlpha = locAlpha;
-    log("fsn: v3.66 OVERLAY ready %dx%d layout-driven (PNG buttons + PNG digits: A/B/X/Y + L/R/Z/+-/arrows/3 + ZL/ZR/L3/R3 + digits + plain disc + knob)", pw, ph);
+    log("fsn: v3.67 OVERLAY ready %dx%d layout-driven (PNG buttons + PNG digits: A/B/X/Y + L/R/Z/+-/arrows/3 + ZL/ZR/L3/R3 + digits + plain disc + knob)", pw, ph);
     return true;
 }
 // Init touches program/VBO/texture state, so the wrapper saves and restores
@@ -3021,7 +3043,7 @@ static void v303_overlay_draw() {
         !enable || !disable || !blendfunc || !blendfuncsep || !activetex || !enattr || !disattr || !attrptr ||
         !uniform1f || !draw) {
         g_v303_disabled = true;
-        log("fsn: v3.66 OVERLAY NOHOST (draw fns), disabled");
+        log("fsn: v3.67 OVERLAY NOHOST (draw fns), disabled");
         return;
     }
     // ---- gather what to draw (pure CPU work, before touching GL state) ----
@@ -3076,7 +3098,7 @@ static void v303_overlay_draw() {
     static bool s_v303_first_logged = false;
     if (!s_v303_first_logged) {
         s_v303_first_logged = true;
-        log("fsn: v3.66 OVERLAY first draw: %zu shapes, fps %s", n, show_fps ? "on" : "off");
+        log("fsn: v3.67 OVERLAY first draw: %zu shapes, fps %s", n, show_fps ? "on" : "off");
     }
     // The quads are rebuilt every frame (positions, pressed state and the
     // FPS digits change while running): 6 vertices of (pos, uv) each.
@@ -3191,7 +3213,7 @@ static void v303_overlay_draw() {
     blendfuncsep((GLenum)s_srcrgb, (GLenum)s_dstrgb, (GLenum)s_srcalpha, (GLenum)s_dstalpha);
     if (geterr) {
         GLenum e = geterr();
-        if (e != 0) log("fsn: v3.66 OVERLAY post-draw GL error 0x%x (overlay bug, game stream drained)", (unsigned)e);
+        if (e != 0) log("fsn: v3.67 OVERLAY post-draw GL error 0x%x (overlay bug, game stream drained)", (unsigned)e);
         while (geterr() != 0) {}
     }
 }
@@ -3220,16 +3242,32 @@ void egl_swap_buffers_v223(CPU& c) {
     static uint64_t s_swap_fail_logged = 0;
     static uint64_t s_gl_err_logged = 0;
     ++s_swap;
-    ANativeWindow* w = nx::plat::android_window();
+    // v3.67: park the game thread while minimized instead of spinning at
+    // thousands of FPS with no window. The old code returned 0 immediately
+    // here and piled 10k-49k draws into the VFBO, which the Mali GPU then
+    // had to drain on return (~1-2 s stall + ANR). The wait sleeps at 0%
+    // CPU and wakes instantly on INIT_WINDOW / GAINED_FOCUS.
+    bool woke_from_bg = false;
+    while (nx::plat::window_minimized()) {
+        woke_from_bg = true;
+        nx::plat::wait_for_active_window(50);
+    }
+    // Acquired reference: safe across a TERM_WINDOW racing this swap.
+    ANativeWindow* w = nx::plat::acquire_window();
     if (!w) { c.x[0] = 0; return; }
+    const uint64_t gen = nx::plat::window_generation();
+    // Transition frame (first swap back from background, or a new window):
+    // only blit the existing VFBO frame + overlay; skip the extra diagnostics.
+    const bool is_transition = woke_from_bg || (gen != s_e_window_gen);
     // Real swap only once a forwarded draw has landed (spec): a real EGL surface with
     // no draws would present an undefined buffer — worse than black.
     if (g_e_ready && g_gl23_draws > 0) {
-        if (w != g_e_window && !egl_refresh_surface()) {
+        if (gen != s_e_window_gen && !egl_refresh_surface(w, gen)) {
             int posted = gl23_blank_post();
             if (s_swap <= 5 || s_swap % 1000 == 0)
                 log("fsn: v2.21 BLANKFRAME #%llu posted=%d draws=%llu (surface refresh failed)",
                     (unsigned long long)s_swap, posted, (unsigned long long)g_gl23_draws);
+            nx::plat::release_window(w);
             c.x[0] = 0;
             return;
         }
@@ -3246,7 +3284,9 @@ void egl_swap_buffers_v223(CPU& c) {
             static uint64_t s_pix_n = 0;
             static uint64_t s_pix_logged = 0;
             static bool s_pix_nofn_logged = false;
-            if (gl_heavy_diag() && ++s_pix_n % 60 == 1 && s_pix_logged < 300) {
+            // v3.67: skip the extra diagnostics on the transition frame back
+            // from background — the first frame back only blits + swaps.
+            if (!is_transition && gl_heavy_diag() && ++s_pix_n % 60 == 1 && s_pix_logged < 300) {
                 ++s_pix_logged;
                 auto readpx = gl23_fn<PF_v_i_i_i_i_e_e_p>("glReadPixels");
                 auto getiv = gl23_fn<PF_v_e_p>("glGetIntegerv");
@@ -3324,6 +3364,9 @@ void egl_swap_buffers_v223(CPU& c) {
             plat::perf_hint_thread();
         }
         static uint64_t s_last_swap_end = 0, s_work_ns = 0, s_swap_ns = 0, s_frames = 0, s_sec_t0 = 0;
+        // v3.67: the background sleep must not count as one giant frame of
+        // work (or as a giant ADPF frame below) — reset the timers on wake.
+        if (woke_from_bg) s_last_swap_end = 0;
         const bool gl_profile = gl_profile_on();
         const uint64_t t_before_swap = plat::monotonic_ns();
         if (gl_profile && s_last_swap_end) s_work_ns += (t_before_swap - s_last_swap_end);
@@ -3334,6 +3377,7 @@ void egl_swap_buffers_v223(CPU& c) {
         // in normal play; the first swap has no predecessor and reports
         // nothing.
         static uint64_t s_adpf_last_end = 0;
+        if (woke_from_bg) s_adpf_last_end = 0;  // v3.67: background sleep is not a frame
         if (s_adpf_last_end) plat::perf_hint_frame(int64_t(t_before_swap - s_adpf_last_end));
         EGLBoolean ok = ::eglSwapBuffers(g_e_display, g_e_surface);
         const uint64_t t_after_swap = plat::monotonic_ns();
@@ -3393,7 +3437,9 @@ void egl_swap_buffers_v223(CPU& c) {
                 static uint64_t s_lp = 0, s_le = 0, s_lns = 0, s_lnh = 0, s_lbf = 0,
                                 s_ldb = 0, s_lrb = 0, s_liv = 0;  // v2.98 lasts
                 uint64_t now = nx::plat::monotonic_ns();
-                if (s_last_ns == 0) {
+                // v3.67: on wake, restart the second from now instead of
+                // logging one SECSUM against a stale pre-background baseline.
+                if (s_last_ns == 0 || woke_from_bg) {
                     s_last_ns = now; s_ld = g_v293_draws; s_lf = g_v293_draws_fbo0;
                     s_lt = g_v293_draws_tex; s_lfw = g_gl23_draws;
                     s_lp = g_v298_present_n; s_le = g_v298_present_entry;
@@ -3435,6 +3481,12 @@ void egl_swap_buffers_v223(CPU& c) {
                         (unsigned long long)(g_v296_c_readbuf - s_lrb),
                         (unsigned long long)(g_v296_c_inv - s_liv),
                         (unsigned long long)g_v298_state_mismatch);
+                    // v3.67-diag HEARTBEAT: the last thing the game was
+                    // doing, flushed to disk the same second — a silent
+                    // death leaves this as the final breadcrumb.
+                    log("fsn: v3.67 HEARTBEAT sec=%llu last_hle=%s last_fs=%s",
+                        (unsigned long long)s_sec, g_hb_last_hle, g_hb_last_fs);
+                    log_flush();
                     s_lp = g_v298_present_n; s_le = g_v298_present_entry;
                     s_lns = g_v298_skip_nosurf; s_lnh = g_v298_skip_nohost; s_lbf = g_v298_skip_blitfail;
                     s_ldb = g_v296_c_drawbuf; s_lrb = g_v296_c_readbuf; s_liv = g_v296_c_inv;
@@ -3519,6 +3571,7 @@ void egl_swap_buffers_v223(CPU& c) {
                 }
             }
             c.x[0] = 1;
+            nx::plat::release_window(w);
             return;
         }
         if (s_swap_fail_logged < 20) {
@@ -3531,6 +3584,7 @@ void egl_swap_buffers_v223(CPU& c) {
         log("fsn: v2.21 BLANKFRAME #%llu posted=%d draws=%llu ready=%d",
             (unsigned long long)s_swap, posted, (unsigned long long)g_gl23_draws, (int)g_e_ready);
     }
+    nx::plat::release_window(w);
     c.x[0] = 0;
 }
 

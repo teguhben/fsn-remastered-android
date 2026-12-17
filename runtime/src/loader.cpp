@@ -24,6 +24,13 @@
 namespace nx {
 
 bool g_trace = false;
+
+// v3.67-diag HEARTBEAT: last HLE call + last fs read, read by the
+// once-per-second heartbeat line in hle_vi.cpp. Written without a lock
+// and without allocation (a torn read in one heartbeat line is
+// acceptable for a diagnostic); defined here, extern elsewhere.
+char g_hb_last_hle[128] = "";
+char g_hb_last_fs[160] = "";
 std::atomic<uint64_t> g_frame{0};
 
 namespace {
@@ -252,6 +259,14 @@ void log(const char* fmt, ...) {
     }
 }
 
+// v3.67-diag: force the buffered log to disk now. The heartbeat line calls
+// this every second so a silent death cannot lose the final breadcrumb
+// to the 64 KB / 250 ms buffering.
+void log_flush() {
+    std::lock_guard lk(g_log_lock);
+    if (g_log_file) std::fflush(g_log_file);
+}
+
 void fatal(const char* fmt, ...) {
     char buf[2048];
     va_list ap;
@@ -456,6 +471,10 @@ void hle_invoke(CPU& c, size_t index) {
     if (index >= g_thunks.size()) fatal("call to an HLE thunk never handed out (%zu), lr %s", index, describe(c.x[30]).c_str());
     const Thunk& th = g_thunks[index];
     if (g_trace) log("hle %s", th.name.c_str());
+    // v3.67-diag HEARTBEAT: remember the last HLE call (bounded, no alloc,
+    // no lock, no logging in this hot path).
+    std::strncpy(g_hb_last_hle, th.name.c_str(), sizeof g_hb_last_hle - 1);
+    g_hb_last_hle[sizeof g_hb_last_hle - 1] = '\0';
     const char* prev = t_missing_name;
     t_missing_name = th.name.c_str();
     KThread* kt = self_thread();

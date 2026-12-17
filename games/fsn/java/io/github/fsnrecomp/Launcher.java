@@ -96,7 +96,7 @@ import java.util.zip.ZipOutputStream;
  * Back "Keluar dari aplikasi" is now "Kembali ke Launcher" (finish() kills only :game, the Launcher
  * comes back); a clean-exit marker distinguishes a menu exit from a crash; a "Batalkan update" row
  * clears the stored update (base-only); long-press Play = safe mode (defaults, no update); a
- * "Reset setting ke default" row clears only the SettingsActivity OPTIONS keys (game/keys picks stay).
+ * "Reset settings to default" row clears only the SettingsActivity OPTIONS keys (game/keys picks stay).
  * v3.08: the update is an on/off toggle ("Pakai update", prefs "update_enabled", default true) — Play
  * never opens the update file picker any more; no update stored = base-only, no prompt. A "Pilih
  * update"/"Ganti update" button picks on demand (picking also turns the toggle on; the pick result no
@@ -171,7 +171,6 @@ public class Launcher extends Activity {
     TextView lastPlayedData;        // Data tab: last-played line
     TextView hoursData;             // Data tab: total-hours line
     TextView diagText;              // Pengaturan tab: diagnostics lines
-    long sessionStartMs = 0;        // v3.59: Play pressed at this wall time; onResume banks the session
     View logoBlob;                  // v3.61: Expressive title blob (animated, see F23)
     ObjectAnimator logoBlobAnimator; // v3.61 F23: blob float animator (field, cancelled on tab change/onPause)
     SaveStats saveStats;            // v3.61 F27: cached per refresh(); null = recompute on demand
@@ -291,15 +290,29 @@ public class Launcher extends Activity {
         return new SimpleDateFormat("d MMM yyyy, HH.mm", Locale.US).format(new Date(newest));
     }
 
-    // v3.59: total play time = launcher-observed sessions (Play pressed ->
-    // back in the Launcher), banked in prefs "play_seconds_total". A session
-    // is LOST if the Launcher process is killed while the game runs; the
-    // game itself does not expose a play-time counter the launcher can read.
+    // v3.68: measured time only — seconds banked by GameActivity (:game
+    // process) into playtime_measured_sec.txt. No baseline estimate (the
+    // ~60 h guess is gone; Teguh was not sure of his PC play time). The
+    // corrupt wall-clock total (play_seconds_total) is gone — it counted
+    // background and screen-off time as play time.
     String totalHoursText() {
-        long s = prefs().getLong("play_seconds_total", 0);
-        if (s < 60) return "Not recorded";
-        long h = s / 3600, m = (s % 3600) / 60;
-        return h > 0 ? h + " hr " + m + " min" : m + " min";
+        long measured = measuredPlaySeconds();
+        long mh = measured / 3600, mm = (measured % 3600) / 60;
+        return mh > 0 ? mh + " h " + mm + " min" : mm + " min";
+    }
+
+    // v3.67: seconds banked by GameActivity into
+    // getFilesDir()/playtime_measured_sec.txt (same app files dir in both
+    // processes). A corrupt or missing file reads as 0, never as an error.
+    long measuredPlaySeconds() {
+        try {
+            File f = new File(getFilesDir(), "playtime_measured_sec.txt");
+            if (!f.exists()) return 0;
+            String s = new String(java.nio.file.Files.readAllBytes(f.toPath())).trim();
+            if (s.isEmpty()) return 0;
+            long v = Long.parseLong(s);
+            return v > 0 ? v : 0;
+        } catch (Exception ignored) { return 0; }
     }
 
     // v3.50: a rounded button background (GradientDrawable, plain Android — no
@@ -558,7 +571,7 @@ public class Launcher extends Activity {
         // saveStats()) — no separate newestMtime/countFiles scans.
         SaveStats s = saveStats();
         if (lastPlayedMain != null) lastPlayedMain.setText("Last played: " + lastPlayedText(s.newest));
-        if (hoursMain != null) hoursMain.setText("Total playtime: " + totalHoursText());
+        if (hoursMain != null) hoursMain.setText("Total play time: " + totalHoursText());
     }
 
     void refreshDataTab() {
@@ -567,13 +580,13 @@ public class Launcher extends Activity {
         // gone — only last played + total hours are shown here.
         SaveStats s = saveStats();
         if (lastPlayedData != null) lastPlayedData.setText("Last played: " + lastPlayedText(s.newest));
-        if (hoursData != null) hoursData.setText("Total playtime: " + totalHoursText());
+        if (hoursData != null) hoursData.setText("Total play time: " + totalHoursText());
     }
 
     String diagnosticsText() {
         File log = logFile();
         String logInfo = log.exists() ? ("nx.log: " + (log.length() / 1024) + " KB") : "nx.log: not found";
-        return "Build 3.66 (vc 368)\n" + logInfo + "\nFolder: " + dataDir().getPath();
+        return "Build 3.67 (vc 370)\n" + logInfo + "\nFolder: " + dataDir().getPath();
     }
 
     // v3.59: the shared touch preview disc follows the touch_size and
@@ -683,8 +696,7 @@ public class Launcher extends Activity {
                 segmentedValues[i] = (TextView[]) seg.getTag();
                 tab.addView(seg, new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, dp(40)));
-            } else if (o.prefKey.equals("touch_show") || o.prefKey.equals("touch_native")
-                    || o.prefKey.equals("show_fps")) {
+            } else if (o.prefKey.equals("touch_show") || o.prefKey.equals("show_fps")) {
                 // on/off switch row
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -763,7 +775,7 @@ public class Launcher extends Activity {
                             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
                 }
             }
-            // v3.59: "Atur posisi tombol" after pad_layout (Kontrol area).
+            // v3.59: "Adjust button positions" after pad_layout (Kontrol area).
             if (o.prefKey.equals("pad_layout")) {
                 Button editControlsBtn = new Button(this);
                 editControlsBtn.setText("Adjust button positions");
@@ -796,7 +808,7 @@ public class Launcher extends Activity {
         // Reset at the bottom, with confirmation. Clears ONLY the
         // SettingsActivity OPTIONS keys; game/keys/update picks stay.
         Button resetBtn = new Button(this);
-        resetBtn.setText("Reset settings to default");
+        resetBtn.setText("Reset setting ke default");
         styleM3Button(resetBtn, 2);
         resetBtn.setTextColor(Color.rgb(255, 107, 107));
         resetBtn.setOnClickListener(v -> {
@@ -1050,9 +1062,10 @@ public class Launcher extends Activity {
     // v3.03 item F: config.txt helpers (copied from P5R's Launcher — the
     // position editor reads/writes NX_TOUCH_LAYOUT here). KEY=value lines,
     // in order. Note the split: the launcher's own settings live in prefs
-    // "game"; only NX_TOUCH_LAYOUT (and the v3.01 NX_TOUCH_NATIVE probe)
-    // live in config.txt, because the native side reads config.txt's NX_*
-    // lines as environment variables at startup.
+    // "game"; only NX_TOUCH_LAYOUT lives in config.txt (v3.68: the
+    // v3.01 NX_TOUCH_NATIVE probe is gone — native touch is always on),
+    // because the native side reads config.txt's NX_* lines as
+    // environment variables at startup.
     static Map<String, String> readConfig(File f) {
         Map<String, String> out = new LinkedHashMap<>();
         if (!f.canRead()) return out;
@@ -1077,20 +1090,6 @@ public class Launcher extends Activity {
         } catch (Exception e) {
             return false;
         }
-    }
-
-    // v3.55 item 1 (trap T2): the launcher's setenv wins over config.txt, so the
-    // new "Sentuhan native" option (default Mati) would silently override a
-    // config.txt NX_TOUCH_NATIVE=1 to OFF on upgrade. When no pref is stored
-    // yet, seed it from config.txt so the player's existing setting survives.
-    // Runs at every Launcher start while the pref is absent (first run, and
-    // after "Reset setting ke default" clears it); a stored value (Nyala or
-    // Mati, chosen in Settings) is never overwritten. A missing config.txt
-    // or no NX_TOUCH_NATIVE line means: keep the default (Mati).
-    void seedTouchNativeFromConfig() {
-        if (prefs().contains("touch_native")) return;
-        String v = readConfig(new File(dataDir(), "config.txt")).get("NX_TOUCH_NATIVE");
-        if ("1".equals(v)) prefs().edit().putString("touch_native", "1").apply();
     }
 
     // v3.03 item E: export the save — zip the CONTENTS of
@@ -1319,7 +1318,7 @@ public class Launcher extends Activity {
     // GameEnv.setupGameEnv already treat a null update as base-only.
     // v3.08: also clears the toggle pref, so a later pick starts from a clean on-state.
     void cancelUpdate() {
-        prefs().edit().remove("update_uri").remove("update_name").remove("update_enabled").apply();
+        prefs().edit().remove("update_uri").remove("update_name").remove("update_enabled").commit();  // v3.67 (Bug 9): commit, not apply — :game must read the cleared values
         refresh();
     }
 
@@ -1403,11 +1402,6 @@ public class Launcher extends Activity {
     void startGame() {
         if (openGameForRuntime()) {
             dataDir().mkdirs();
-            sessionStartMs = System.currentTimeMillis();  // v3.59: play-time tracking
-            // v3.63 item 11: persist the session start too — sessionStartMs
-            // is in-memory only, so a Launcher process killed while the game
-            // runs lost the whole session. onResume recovers it (below).
-            prefs().edit().putLong("play_session_start_ms", sessionStartMs).apply();
             // v3.07: loading indicator — the :game process takes a moment to start, and until its
             // window appears this Launcher stays visible, so the player sees "Memuat game..." instead
             // of a blank screen. (A splash inside GameActivity cannot work: NativeActivity replaces
@@ -1499,33 +1493,9 @@ public class Launcher extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // v3.59: bank the finished game session into the total play time
-        // (only when a game was actually started; returning from a file
-        // picker or the editor leaves sessionStartMs at 0).
-        if (sessionStartMs != 0) {
-            long elapsed = (System.currentTimeMillis() - sessionStartMs) / 1000;
-            sessionStartMs = 0;
-            // v3.63 item 11: session banked — clear the persisted marker too,
-            // so the recovery below does not count it a second time.
-            prefs().edit().remove("play_session_start_ms").apply();
-            if (elapsed > 0) {
-                long total = prefs().getLong("play_seconds_total", 0) + elapsed;
-                prefs().edit().putLong("play_seconds_total", total).apply();
-            }
-        } else {
-            // v3.63 item 11: recover a session lost when the Launcher process
-            // died while the game ran (in-memory sessionStartMs was 0, but the
-            // persisted marker survived). Bank it once, then clear it.
-            long persisted = prefs().getLong("play_session_start_ms", 0);
-            if (persisted != 0) {
-                prefs().edit().remove("play_session_start_ms").apply();
-                long elapsed = (System.currentTimeMillis() - persisted) / 1000;
-                if (elapsed > 0) {
-                    long total = prefs().getLong("play_seconds_total", 0) + elapsed;
-                    prefs().edit().putLong("play_seconds_total", total).apply();
-                }
-            }
-        }
+        // v3.67: the wall-clock session banking is GONE (it counted
+        // background / screen-off time as play time). Play time is now
+        // measured by GameActivity; onResume only refreshes the display.
         // v3.07: returning from the game (Back -> Kembali ke Launcher, or a crash) restores Play from
         // its "Memuat..." state; refresh() picks up the update rows and the NSP icon.
         refresh();
@@ -1553,6 +1523,16 @@ public class Launcher extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // v3.68: one-time migration — the ~60 h baseline estimate is gone
+        // (measured time only now). Clears any stored play_baseline_hours
+        // from v3.67 and the old wall-clock prefs. The measured file is
+        // NEVER touched here: the ~14 minutes already banked stay. Runs
+        // first, before the tabs are built.
+        if (!prefs().getBoolean("playtime_v3_migrated", false)) {
+            prefs().edit().remove("play_baseline_hours").remove("play_seconds_total")
+                    .remove("play_session_start_ms")
+                    .putBoolean("playtime_v3_migrated", true).commit();
+        }
         // v3.59 Material 3: the Activity theme follows the theme pref
         // (dark = platform Material NoActionBar, light = the Light one),
         // so dialogs and platform widgets follow the theme too.
@@ -1560,9 +1540,6 @@ public class Launcher extends Activity {
         else setTheme(android.R.style.Theme_Material_NoActionBar);
         // v3.04: portrait — the launcher is vertical; the game stays landscape (GameActivity).
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-        // v3.55 item 1 (trap T2): seed the "Sentuhan native" pref from config.txt
-        // before the tabs are built, so the Setting tab shows the seeded value.
-        seedTouchNativeFromConfig();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // v3.59 Material 3: surface background (dark = pure black #0D0D0F,
         // AMOLED), content top-aligned.
@@ -1706,9 +1683,9 @@ public class Launcher extends Activity {
         tab.addView(squiggle, sqLp);
         // v0.10: version label inside the launcher (NOT the home-screen icon
         // label). Keep in sync with AndroidManifest versionName. This is the
-        // ONLY "Versi 3.66" string in the dex — do not repeat it elsewhere.
+        // ONLY "Versi 3.68" string in the dex — do not repeat it elsewhere.
         TextView version = new TextView(this);
-        version.setText("Version 3.66");
+        version.setText("Version 3.67");
         version.setTextColor(cOnSurfaceVar());
         version.setTextSize(14);
         tab.addView(version);
@@ -1849,6 +1826,8 @@ public class Launcher extends Activity {
         // are GONE (Teguh: not important). Only last played + total hours
         // stay in this card.
         tab.addView(infoCard, cardLp);
+        // v3.68: no play-time buttons — the estimate and reset buttons are
+        // gone. The display above is the measured time only.
         tab.addView(sectionHeader("Save data"));
         // v3.02 item 7 + v3.03 item E: the save buttons, side by side.
         // Import: an emulator save (.zip or folder) into user/save/. Copies
@@ -1900,7 +1879,6 @@ public class Launcher extends Activity {
         styleM3Button(sendLogBtn, 2);
         sendLogBtn.setOnClickListener(v -> exportLog());
         logRow.addView(sendLogBtn, new LinearLayout.LayoutParams(0, dp(40), 1f));
-        tab.addView(logRow);
         // v3.66: photo shortcut revival (v3.04–v3.08, removed v3.09).
         // A home-screen shortcut with a picture the player picks; the
         // app-drawer icon never changes (Android does not let an app
