@@ -20,7 +20,7 @@ endorsed by TYPE-MOON, Aniplex, or Nintendo.
 ## Install
 
 1. Copy your **Fate/stay night REMASTERED base** `.nsp` and your `prod.keys` to the phone (the Download folder is
-   fine). An update NSP is optional and can be picked in the app.
+   fine). Play the base version — loading an update NSP is not recommended (see Known limits below).
 2. Install **FSN** from the [Releases](../../releases) page (allow installing apps from your browser or file manager
    when Android asks).
 3. Open it and allow "All files access" (for its folder `Internal storage/Fate Stay Night REMASTERED`: settings,
@@ -62,8 +62,10 @@ Other phones are untested. Reports are welcome (see [Reporting problems](#report
 What works: the full game, movies, sound, saving and loading, save import and export, touch controls (movable) and
 game controllers.
 
-Known limits: the base game is what was tested; update support exists in the app but was not tested by the author;
-performance on other devices is untested.
+Known limits: the base game is what was tested and is the recommended way to play. The update path is unstable —
+update 1.4.2 is reported to black-screen after the splash screens — so updates are not recommended. The base game
+is complete with all routes; you're not missing story content by skipping updates. Performance on other devices
+is untested.
 
 **Version:** 3.67 is the current public release. 3.66 was the first; earlier versions were private development builds.
 
