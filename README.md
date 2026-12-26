@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="android/res/mipmap-xxxhdpi/ic_launcher.png" width="128" alt="FSN logo">
+</p>
+
 # Fate/stay night REMASTERED for Android (native port)
 
 An Android app that runs **your own copy** of Fate/stay night REMASTERED (Nintendo Switch, base version) natively
